@@ -1,6 +1,6 @@
 {
   "name": "pi-web-search",
-  "version": "1.7.0",
+  "version": "2.0.0",
   "description": "Provider-native web search for pi: Gemini + URL Context, xAI Grok, OpenAI Responses (Azure/Codex/Copilot), Anthropic, DeepSeek, and OpenCode Zen/Go",
   "type": "module",
   "main": "src/index.ts",
