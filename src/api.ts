@@ -50,7 +50,8 @@ export async function callApiStream(
         return callOpenAIStream(ctx, model, prompt, onUpdate, signal, thinkingLevel);
     }
     if (kind === "anthropic") {
-        return callAnthropicStream(ctx, model, prompt, onUpdate, signal);
+        // Extra URLs need web_fetch: search alone can't read a specific page.
+        return callAnthropicStream(ctx, model, prompt, onUpdate, signal, { search: true, fetch: !!urls?.length });
     }
 
     throw new Error(`Unsupported provider for web search: ${model.provider} (${model.api})`);
