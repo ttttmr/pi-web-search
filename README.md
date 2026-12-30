@@ -33,7 +33,7 @@ Supports passing up to 20 additional URLs to analyze alongside the query. Succes
 
 ### `url_context`
 
-Gemini, Ollama Cloud, and DeepSeek. Analyze up to 20 public URLs — web pages, documents, images, and YouTube videos. Gemini uses native URL Context retrieval with verified metadata; Ollama uses its `web_fetch` endpoint and DeepSeek its `fetch` endpoint (web pages and documents only).
+Gemini, Anthropic, Ollama Cloud, and DeepSeek. Analyze up to 20 public URLs — web pages, documents, images, and YouTube videos. Gemini uses native URL Context retrieval with verified metadata; Anthropic uses its server-side web fetch tool (web pages and PDFs, including on Claude subscription logins); Ollama uses its `web_fetch` endpoint and DeepSeek its `fetch` endpoint (web pages and documents only).
 
 When using `google-generative-ai`, YouTube URLs are passed as `file_data` for native video understanding.
 

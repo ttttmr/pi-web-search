@@ -169,3 +169,61 @@ test('Anthropic stream honours a registry-provided base URL override', async (t)
 
   assert.equal(requestedUrl, 'https://proxy.test/anthropic/v1/messages');
 });
+
+const anthropicModel = {
+  id: 'claude-test',
+  provider: 'proxy-provider',
+  api: 'anthropic-messages',
+  baseUrl: 'https://example.test/anthropic',
+  maxTokens: 4096,
+  headers: {},
+};
+
+test('url_context reads pages with Anthropic web_fetch and reports retrieved and failed URLs', async (t) => {
+  const { urlContext } = await import('../src/url_context.ts');
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const body = JSON.parse(init.body);
+    // Page reading only: no search tool, fetch restricted to direct callers.
+    assert.deepEqual(body.tools, [{ type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 20, allowed_callers: ['direct'] }]);
+    assert.match(body.messages[0].content, /https:\/\/example\.com/);
+    return makeResponse([
+      { data: { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 'srv_1', name: 'web_fetch', input: { url: 'https://example.com' } } } },
+      { data: { type: 'content_block_start', index: 1, content_block: { type: 'web_fetch_tool_result', tool_use_id: 'srv_1', content: { type: 'web_fetch_result', url: 'https://example.com', retrieved_at: '2026-12-30T00:00:00Z', content: { type: 'document', title: 'Example Domain', source: { type: 'text', media_type: 'text/plain', data: 'This domain is for use in documentation examples.' } } } } } },
+      { data: { type: 'content_block_start', index: 2, content_block: { type: 'server_tool_use', id: 'srv_2', name: 'web_fetch', input: { url: 'https://blocked.example' } } } },
+      { data: { type: 'content_block_start', index: 3, content_block: { type: 'web_fetch_tool_result', tool_use_id: 'srv_2', content: { type: 'web_fetch_tool_error', error_code: 'url_not_accessible' } } } },
+      { data: { type: 'content_block_start', index: 4, content_block: { type: 'text', text: '' } } },
+      { data: { type: 'content_block_delta', index: 4, delta: { type: 'text_delta', text: 'The page is a documentation example.' } } },
+    ]);
+  });
+
+  const result = await urlContext(
+    'tool-1',
+    { query: 'What is this page for?', urls: ['https://example.com', 'https://blocked.example'] },
+    new AbortController().signal,
+    undefined,
+    mockCtx('test-key', anthropicModel),
+  );
+
+  const text = result.content[0].text;
+  assert.match(text, /documentation example/);
+  assert.match(text, /https:\/\/example\.com/);
+  assert.match(text, /blocked\.example/);
+  assert.match(text, /url_not_accessible/);
+  assert.doesNotMatch(text, /No verified URL context metadata/);
+  assert.equal(result.details.providerKind, 'anthropic');
+});
+
+test('web_search adds Anthropic web_fetch only when extra URLs are passed', async (t) => {
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    seen.push(JSON.parse(init.body).tools.map((tool) => tool.name));
+    return makeResponse([
+      { data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } } },
+    ]);
+  });
+
+  await callApiStream(mockCtx(), anthropicModel, { contents: [{ parts: [{ text: 'Search only' }] }] });
+  await callApiStream(mockCtx(), anthropicModel, { contents: [{ parts: [{ text: 'Search and read' }] }] }, undefined, undefined, undefined, ['https://example.com']);
+
+  assert.deepEqual(seen, [['web_search'], ['web_search', 'web_fetch']]);
+});

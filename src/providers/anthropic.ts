@@ -22,6 +22,22 @@ export const ANTHROPIC_SEARCH_TOOL = {
     allowed_callers: ["direct"],
 };
 
+// Server-side page reading. Same caller restriction as search, for models
+// without programmatic tool calling (e.g. Haiku).
+export const ANTHROPIC_FETCH_TOOL = {
+    type: "web_fetch_20260209",
+    name: "web_fetch",
+    max_uses: 20,
+    allowed_callers: ["direct"],
+};
+
+export interface AnthropicToolOptions {
+    /** Let the model search the web (default true). */
+    search?: boolean;
+    /** Let the model read pages with web_fetch (default false). */
+    fetch?: boolean;
+}
+
 const CLAUDE_CODE_SYSTEM_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 function resolveAnthropicMessagesUrl(baseUrl: string): string {
@@ -38,9 +54,14 @@ export async function callAnthropicStream(
     model: Model<Api>,
     prompt: string,
     onUpdate?: AgentToolUpdateCallback,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: AnthropicToolOptions = {}
 ): Promise<StreamResult> {
     const providerName = "Anthropic";
+    const tools = [
+        ...(options.search ?? true ? [ANTHROPIC_SEARCH_TOOL] : []),
+        ...(options.fetch ? [ANTHROPIC_FETCH_TOOL] : []),
+    ];
     const auth = await getAuth(ctx, model);
     if (!auth.ok) {
         throw new Error(auth.error || "Failed to get API key and headers");
@@ -75,7 +96,7 @@ export async function callAnthropicStream(
         // system prompt, reporting it as an opaque 429 rate_limit_error.
         ...(isOAuth ? { system: [{ type: "text", text: CLAUDE_CODE_SYSTEM_PROMPT }] } : {}),
         messages: [{ role: "user", content: prompt }],
-        tools: [ANTHROPIC_SEARCH_TOOL],
+        tools,
         stream: true,
     };
 
@@ -103,6 +124,32 @@ export function createAnthropicSearchStream(onUpdate?: AgentToolUpdateCallback) 
     const nativeSearchEvents: string[] = [];
     const nativeSearchCalls: NativeSearchCallDetail[] = [];
     const searchResults: SearchResultDetail[] = [];
+    // Same shape as Gemini's urlContextMetadata, so formatUrlContextResult can
+    // list retrieved and failed URLs for every provider.
+    const urlMetadata: Array<{ retrievedUrl: string; urlRetrievalStatus: string }> = [];
+
+    const collectFetch = (block: any) => {
+        const call = nativeSearchCalls.find((item) => item.id === block.tool_use_id);
+        const content = block.content;
+        if (content?.type === "web_fetch_result" && content.url) {
+            if (call) call.status = "completed";
+            const doc = content.content;
+            const title = doc?.title || titleFromUrl(content.url);
+            urlMetadata.push({ retrievedUrl: content.url, urlRetrievalStatus: "URL_RETRIEVAL_STATUS_SUCCESS" });
+            pushUniqueSearchResult(searchResults, {
+                title,
+                url: content.url,
+                source: `${kind}.web_fetch_tool_result`,
+                type: "fetched_page",
+                raw: { toolUseId: block.tool_use_id, url: content.url, retrievedAt: content.retrieved_at, title },
+            });
+            return;
+        }
+        // web_fetch_tool_result_error / web_fetch_tool_error: the URL comes from the matching call.
+        const url = call?.urls?.[0];
+        if (call) call.status = "failed";
+        if (url) urlMetadata.push({ retrievedUrl: url, urlRetrievalStatus: content?.error_code || "FETCH_FAILED" });
+    };
 
     const collectSource = (source: any, toolUseId?: string) => {
         if (!source?.url) return;
@@ -138,6 +185,24 @@ export function createAnthropicSearchStream(onUpdate?: AgentToolUpdateCallback) 
                     content: [{ type: "text", text: accumulatedText || `Searching the web with ${providerName}...` }],
                     details: { streaming: true, searching: true }
                 });
+            } else if (block?.type === "server_tool_use" && block.name === "web_fetch") {
+                pushNativeSearchEvent(nativeSearchEvents, `${kind}.content_block_start.server_tool_use.web_fetch`);
+                const url = typeof block.input?.url === "string" ? block.input.url : undefined;
+                nativeSearchCalls.push({
+                    id: block.id,
+                    provider: kind,
+                    status: "in_progress",
+                    actionType: block.name,
+                    urls: url ? [url] : undefined,
+                    raw: block,
+                });
+                onUpdate?.({
+                    content: [{ type: "text", text: accumulatedText || `Reading ${url ?? "a page"} with ${providerName}...` }],
+                    details: { streaming: true, fetching: true }
+                });
+            } else if (block?.type === "web_fetch_tool_result") {
+                pushNativeSearchEvent(nativeSearchEvents, `${kind}.content_block_start.web_fetch_tool_result`);
+                collectFetch(block);
             } else if (block?.type === "web_search_tool_result") {
                 pushNativeSearchEvent(nativeSearchEvents, `${kind}.content_block_start.web_search_tool_result`);
                 const call = nativeSearchCalls.find((item) => item.id === block.tool_use_id);
@@ -208,6 +273,7 @@ export function createAnthropicSearchStream(onUpdate?: AgentToolUpdateCallback) 
             searchQueries: nativeSearchCalls.flatMap((call) => call.queries || []),
             searchResults: sanitizedSearchResults,
             citations: sanitizedCitations,
+            ...(urlMetadata.length ? { urlContextMetadata: { urlMetadata } } : {}),
         };
     };
     return { onEvent, result };

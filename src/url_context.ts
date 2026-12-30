@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { callApiStream, getConfig } from "./api.ts";
 import { callDeepSeekUrlContext } from "./providers/deepseek.ts";
 import { callOllamaUrlContext } from "./providers/ollama.ts";
+import { callAnthropicStream } from "./providers/anthropic.ts";
 import { formatResult, formatUrlContextResult } from "./format.ts";
 import { getModel, missingConfigResult, errorResult } from "./utils.ts";
 
@@ -41,14 +42,19 @@ export async function urlContext(
             const result = await callDeepSeekUrlContext(ctx, model, params.query, params.urls, signal);
             return formatUrlContextResult(result, { modelId: model.id });
         }
+        if (config.kind === "anthropic") {
+            const prompt = `${params.query}\n\nRead these URLs with web_fetch before answering:\n${params.urls.join("\n")}`;
+            const result = await callAnthropicStream(ctx, model, prompt, onUpdate, signal, { search: false, fetch: true });
+            return formatUrlContextResult(result, { modelId: model.id });
+        }
         if (config.kind !== "google") {
             return formatResult(
-                `url_context currently requires a Google Gemini-compatible model. Current model: ${model.id} (${model.provider}/${model.api}).\n\nUse web_search for cross-provider web search, or switch to Gemini for provider-native URL context retrieval.`,
+                `url_context requires a Google Gemini, Anthropic, Ollama Cloud or DeepSeek model. Current model: ${model.id} (${model.provider}/${model.api}).\n\nUse web_search for cross-provider web search, or switch to Gemini for provider-native URL context retrieval.`,
                 {
                     error: "unsupported_provider",
                     providerKind: config.kind,
                     model: model.id,
-                    supportedProviders: ["google", "google-generative-ai"],
+                    supportedProviders: ["google", "google-generative-ai", "anthropic", "ollama", "deepseek"],
                     grounded: false,
                 }
             );
